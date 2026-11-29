@@ -1986,15 +1986,39 @@
     return put("customers", {name:nm, created:today()});
   }
 
+  /* ---------- jobs settled without an invoice ---------- */
+  // A job gets paid one of two ways. Usually an invoice goes out and the money
+  // lands against it. The other way is the one that happens in a driveway: the
+  // customer hands over cash or sends a Venmo, the job gets marked paid, and no
+  // invoice is ever raised. Both are money in, so both belong in the figures.
+  // An invoice always wins when one is attached to the job, which is what stops
+  // the same money being counted on both sides.
+  function directPaidJobs(yr){
+    var hasInvoice = {};
+    S.invoices.forEach(function(i){ if (i.jobId) hasInvoice[i.jobId] = true; });
+    return S.jobs.filter(function(j){
+      if (j.status !== "paid" || hasInvoice[j.id]) return false;
+      if (!yr) return true;
+      return yearOf(j.paidDate || j.date) === yr;
+    });
+  }
+  function directPaidTotal(yr){
+    return directPaidJobs(yr).reduce(function(s2, j){
+      return s2 + (Number(j.price) || 0);
+    }, 0);
+  }
+
   /* ================= TODAY ================= */
   function renderToday(){
     var unpaid = S.invoices.filter(function(i){ return !i.paidDate; });
     var over = unpaid.filter(function(i){ return i.due && i.due < today(); });
     var owed = unpaid.reduce(function(s,i){ return s + invTotal(i).total; }, 0);
     var yr = String(new Date().getFullYear());
+    var directJobs = directPaidJobs(yr);
     var collected = S.invoices.filter(function(i){
       return i.paidDate && yearOf(i.paidDate) === yr;
-    }).reduce(function(s,i){ return s + invTotal(i).total; }, 0);
+    }).reduce(function(s,i){ return s + invTotal(i).total; }, 0)
+      + directPaidTotal(yr);
     var spent = S.expenses.filter(function(e){ return yearOf(e.date) === yr; })
       .reduce(function(s,e){ return s + (Number(e.amount)||0); }, 0);
     var doneNot = S.jobs.filter(function(j){ return j.status === "done"; });
@@ -2003,7 +2027,11 @@
     var tiles = [
       {k:"Owed to you", v:usd0(owed), s:unpaid.length + (unpaid.length===1?" invoice":" invoices"),
        cls: over.length ? "bad" : ""},
-      {k:"Collected " + yr, v:usd0(collected), s:"paid invoices"},
+      {k:"Collected " + yr, v:usd0(collected),
+       s: directJobs.length
+            ? "invoices plus " + directJobs.length +
+              (directJobs.length === 1 ? " job paid direct" : " jobs paid direct")
+            : "paid invoices"},
       {k:"Spent " + yr, v:usd0(spent), s:"logged expenses"},
       {k:"Left over", v:usd0(collected - spent), s:"before tax and your pay",
        cls:(collected - spent) < 0 ? "bad" : ""},
@@ -2329,6 +2357,10 @@
           delete v.newCust;
           v.customerId = cid;
           if (j) v.id = j.id;
+          // Cash in a driveway has no invoice to date it by, so stamp the day
+          // it was marked paid and keep that stamp on later edits.
+          if (v.status === "paid") v.paidDate = (j && j.paidDate) || today();
+          else delete v.paidDate;
           return put("jobs", v).then(function(id){ return mirrorJob(id, v).then(function(){ return id; }); });
         });
       },
@@ -2677,7 +2709,8 @@
     var exp = S.expenses.filter(function(e){ return yearOf(e.date) === yr; });
 
     var invoiced = inv.reduce(function(s,i){ return s + invTotal(i).total; }, 0);
-    var collected = paid.reduce(function(s,i){ return s + invTotal(i).total; }, 0);
+    var collected = paid.reduce(function(s,i){ return s + invTotal(i).total; }, 0)
+      + directPaidTotal(yr);
     var taxColl = paid.reduce(function(s,i){ return s + invTotal(i).tax; }, 0);
 
     // One calculator, shared with the per-job margin. Every figure below is a
@@ -2728,7 +2761,10 @@
       var a = inv.filter(function(i){ return String(i.issued||"").slice(0,7) === mm; })
         .reduce(function(s,i){ return s + invTotal(i).total; }, 0);
       var b2 = paid.filter(function(i){ return String(i.paidDate||"").slice(0,7) === mm; });
-      var c2 = b2.reduce(function(s,i){ return s + invTotal(i).total; }, 0);
+      var c2 = b2.reduce(function(s,i){ return s + invTotal(i).total; }, 0)
+        + directPaidJobs(yr).filter(function(j){
+            return String(j.paidDate || j.date || "").slice(0,7) === mm;
+          }).reduce(function(s2,j){ return s2 + (Number(j.price) || 0); }, 0);
       var t2 = b2.reduce(function(s,i){ return s + invTotal(i).tax; }, 0);
       if (!a && !c2) return;
       var tr = document.createElement("tr");
