@@ -2323,11 +2323,64 @@
     h.className = "listhead"; h.style.padding = "0";
     h.textContent = mine.length ? "Crew photos (" + mine.length + ")" : "Crew photos";
     wrap.appendChild(h);
+
+    // Owner-side upload. Same shrink, same bucket and same record the crew
+    // write from the field, so a photo added here is indistinguishable from
+    // one sent from a phone on site.
+    function uploadRow(){
+      var row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:7px;align-items:center;flex-wrap:wrap";
+      var kind = document.createElement("select");
+      [["before","Before"],["after","After"]].forEach(function(p){
+        var o = document.createElement("option");
+        o.value = p[0]; o.textContent = p[1];
+        kind.appendChild(o);
+      });
+      var file = document.createElement("input");
+      file.type = "file"; file.accept = "image/*"; file.multiple = true;
+      file.style.display = "none";
+      var btn = document.createElement("button");
+      btn.type = "button"; btn.className = "act ghost"; btn.textContent = "Add photos";
+      var st = document.createElement("span");
+      st.className = "status";
+      btn.addEventListener("click", function(){ file.click(); });
+      file.addEventListener("change", function(){
+        var queue = Array.prototype.slice.call(file.files || []);
+        file.value = "";
+        if (!queue.length) return;
+        if (!PHOTOBOX || !DB) { st.textContent = "Photo upload is not available here."; return; }
+        var done = 0, failed = 0;
+        st.textContent = "Uploading\u2026";
+        // one at a time, so a phone-sized batch cannot swamp the connection
+        function next(){
+          if (!queue.length) {
+            st.textContent = (done ? done + (done === 1 ? " photo added" : " photos added") : "")
+              + (failed ? (done ? ", " : "") + failed + " would not upload" : "");
+            return;
+          }
+          var f = queue.shift();
+          shrinkPhoto(f, function(blob){
+            PHOTOBOX.upload(blob, j.id, kind.value).then(function(r){
+              return DB.collection("jobphotos").doc().set({
+                jobId: j.id, kind: kind.value, url: r.url, path: r.id,
+                at: new Date().toISOString(), byName: "You"
+              });
+            }).then(function(){ done++; next(); })
+              .catch(function(){ failed++; next(); });
+          }, function(){ failed++; next(); });
+        }
+        next();
+      });
+      row.appendChild(kind); row.appendChild(btn); row.appendChild(file); row.appendChild(st);
+      return row;
+    }
+
     if (!mine.length) {
       var none = document.createElement("p");
       none.className = "hint";
       none.textContent = "Nothing sent from the field yet.";
       wrap.appendChild(none);
+      wrap.appendChild(uploadRow());
       return wrap;
     }
     var strip = document.createElement("div");
@@ -2347,6 +2400,7 @@
       strip.appendChild(a);
     });
     wrap.appendChild(strip);
+    wrap.appendChild(uploadRow());
     return wrap;
   }
 
