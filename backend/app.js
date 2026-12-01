@@ -1328,7 +1328,7 @@
      OPS — store, router, records
      ================================================================== */
 
-  var DB = null, DBREADY = false, ASSETS = null;
+  var DB = null, DBREADY = false, ASSETS = null, FORMBOX = null;
 
   var CATS = [
     {k:"dump",     label:"Dump and disposal",      line:"Other expenses — disposal"},
@@ -1540,6 +1540,9 @@
     }
     window.claude.use("assets").then(function(a){ ASSETS = a; }).catch(function(){});
     window.claude.use("photos").then(function(a){ PHOTOBOX = a; }).catch(function(){});
+    // its own store, because a completed W-4 carries a Social Security number
+    // and must not sit in the same place as receipts or job photos
+    window.claude.use("formdocs").then(function(a){ FORMBOX = a; }).catch(function(){});
     window.claude.use("jobs").then(function(a){ JOBS_RPC = a; }).catch(function(){});
     window.claude.use("invoices").then(function(a){ INVOICE_RPC = a; }).catch(function(){});
 
@@ -2676,18 +2679,27 @@
       youFile.textContent = "You file: " + pack.youFile;
       docs.appendChild(youFile);
       var need = pack.forms.filter(function(f){ return f.collect; })
-                           .map(function(f){ return [f.k, f.name]; });
+                           .map(function(f){ return [f.k, f.name, f.url]; });
       need.forEach(function(pair){
         var row = document.createElement("div");
         row.className = "docrow";
         var left = document.createElement("span");
         left.textContent = pair[1];
+        // the blank form sits right next to the slot it goes in, so getting it
+        // is not a separate hunt through a government website
+        if (pair[2]) {
+          var blank = document.createElement("a");
+          blank.href = pair[2]; blank.target = "_blank"; blank.rel = "noopener";
+          blank.textContent = "blank form";
+          blank.style.marginLeft = "9px"; blank.style.fontSize = "12.5px";
+          left.appendChild(blank);
+        }
         var right = document.createElement("span");
         var stored = (c.docs || {})[pair[0]];
         if (stored && stored.url) {
           var a = document.createElement("a");
           a.href = stored.url; a.target = "_blank"; a.rel = "noopener";
-          a.textContent = "on file";
+          a.textContent = stored.from === "crew" ? "on file, sent by them" : "on file";
           right.appendChild(a);
         } else {
           var up = document.createElement("input");
@@ -3910,6 +3922,9 @@
     if (!DB) return Promise.resolve();
     return DB.collection("joblist").doc(id).set({
       date: j.date || "", who: custName(j.customerId), title: j.title || "",
+      // the property address, so a crew member knows where to drive without
+      // having to ring Jack. No price, no margin, nothing financial.
+      addr: j.addr || "",
       status: j.status || "scheduled", at: today()
     }).catch(function(){});
   }
@@ -3976,7 +3991,14 @@
         {k:"direct", name:"Direct deposit details", collect:false,
          who:"Before the first payday",
          url:"",
-         note:"Give Jack a voided check or your bank's routing and account numbers. Hand them over in person rather than by text or email."}
+         note:"Give Jack a voided check or your bank's routing and account numbers. Hand them over in person rather than by text or email."},
+        // An employee who also rents equipment to the business is being paid in
+        // two different ways. The wages go on a W-2, the rent goes on a
+        // 1099-MISC, and the 1099 needs a taxpayer ID the W-4 does not provide.
+        {k:"w9rent", name:"Form W-9 \u2014 only if the business rents your equipment", collect:true,
+         who:"Before the first rental payment",
+         url:"https://www.irs.gov/pub/irs-pdf/fw9.pdf",
+         note:"Skip this unless Jack rents a trailer or other equipment from you. Rent is not wages. It is reported separately on a 1099-MISC in January, and this form is how Jack records your taxpayer ID for it. Without it he may have to hold back 24% of every rental payment."}
       ]
     }
   };
@@ -4014,6 +4036,46 @@
     });
     return byLink || byEmail || null;
   }
+  // the latest thing this person sent for a given form, whatever became of it
+  function sentForm(key){
+    var mine = INBOX.filter(function(s){
+      return s.kind === "doc" && s.formKey === key && s.by === ME.id;
+    }).sort(function(a, b){ return String(b.at || "").localeCompare(String(a.at || "")); });
+    return mine[0] || null;
+  }
+
+  function sendForm(f, file, statusEl, btn){
+    if (!DB) { statusEl.textContent = "Not connected \u2014 try again in a moment."; return; }
+    if (!ME.id) { statusEl.textContent = "Cannot tell who you are. Reload the page."; return; }
+    var box = (typeof FORMBOX !== "undefined" && FORMBOX) || ASSETS;
+    if (!box) { statusEl.textContent = "Uploading is not available in this view."; return; }
+    if (file.size > 20 * 1024 * 1024) {
+      statusEl.textContent = "That file is over 20MB. Send a smaller scan.";
+      return;
+    }
+    btn.disabled = true;
+    statusEl.textContent = "Sending\u2026";
+    Promise.resolve(box.upload(file, f.k)).then(function(r){
+      return DB.collection("inbox")
+        .doc(ME.id.replace(/[^A-Za-z0-9_\-.~:@+]/g, "") + "-doc-" + Date.now().toString(36))
+        .set({
+          kind: "doc", formKey: f.k, formName: f.name,
+          fileName: file.name || (f.k + ".pdf"),
+          url: r.url, path: r.id,
+          by: ME.id, byName: ME.name || "", at: new Date().toISOString(),
+          status: "pending"
+        });
+    }).then(function(){
+      btn.disabled = false;
+      statusEl.textContent = "Sent to Jack.";
+      setTimeout(function(){ statusEl.textContent = ""; renderCrew2(); }, 2500);
+    }).catch(function(err){
+      btn.disabled = false;
+      statusEl.textContent = "Could not send that \u2014 " +
+        ((err && err.message) || "try again.");
+    });
+  }
+
   function myWorkerType(){
     var rec = myPersonRecord();
     // An employee who has not been linked yet would otherwise be shown the
@@ -4266,25 +4328,150 @@
       note.style.fontSize = "14.5px"; note.style.margin = "0";
       note.textContent = f.note || "";
       body.appendChild(note);
+      // Everything for one form in one place: get it, fill it, send it back.
+      var row = document.createElement("div");
+      row.style.display = "flex"; row.style.flexWrap = "wrap";
+      row.style.gap = "9px"; row.style.alignItems = "center";
       if (f.url) {
         var a = document.createElement("a");
         a.href = f.url; a.target = "_blank"; a.rel = "noopener";
         a.className = "act";
         a.style.display = "inline-block"; a.style.textDecoration = "none";
         a.style.width = "fit-content"; a.style.color = "#fff";
-        a.textContent = "Open the form";
-        body.appendChild(a);
+        a.textContent = "Download the blank form";
+        row.appendChild(a);
       }
+
+      var sent = sentForm(f.k);
+      var up = document.createElement("input");
+      up.type = "file"; up.accept = "application/pdf,image/*";
+      up.style.display = "none";
+      var send = document.createElement("button");
+      send.type = "button"; send.className = "act ghost";
+      send.textContent = sent ? "Send a new copy" : "Send the completed form";
+      send.addEventListener("click", function(){ up.click(); });
+      var st = document.createElement("span");
+      st.className = "status";
+      up.addEventListener("change", function(){
+        var file = up.files && up.files[0];
+        up.value = "";
+        if (file) sendForm(f, file, st, send);
+      });
+      row.appendChild(send); row.appendChild(up); row.appendChild(st);
+      body.appendChild(row);
+
+      if (sent) {
+        var done = document.createElement("p");
+        done.className = "sub";
+        done.style.margin = "0";
+        done.textContent = sent.status === "approved"
+          ? "Jack has this one. Sent " + shortDate(String(sent.at || "").slice(0, 10)) + "."
+          : sent.status === "rejected"
+          ? "Jack could not use the copy you sent on " +
+            shortDate(String(sent.at || "").slice(0, 10)) + ". Please send it again."
+          : "Sent " + shortDate(String(sent.at || "").slice(0, 10)) + ", waiting on Jack.";
+        body.appendChild(done);
+      }
+
       card.appendChild(body);
       fl.appendChild(card);
     });
   }
 
 
+  /* ---------- crew: the job board ---------- */
+  // A dropdown told a crew member nothing until they opened it. This is the
+  // list, in the order it matters: what has not been started, what is open
+  // right now, and what is finished and waiting on Jack. Money and customer
+  // contact details are not here, by design.
+  var CJ_GROUPS = [
+    ["scheduled", "Waiting to be done", "Not started yet. Pick one up when you get to it."],
+    ["started",   "On site now",        "Marked as started. Finish it and mark it done."],
+    ["done",      "Finished",           "Done and sent to Jack. Nothing more for you to do."]
+  ];
+
+  function paintJobBoard(){
+    var host = el("cjBoard");
+    if (!host) return;
+    host.innerHTML = "";
+    var jobs = (JOBLIST || []).slice().sort(function(a, b){
+      return String(a.date || "").localeCompare(String(b.date || ""));
+    });
+
+    var any = false;
+    CJ_GROUPS.forEach(function(g){
+      var mine = jobs.filter(function(j){
+        var st = j.status || "scheduled";
+        // invoiced and paid are Jack's business, not the crew's
+        if (st === "invoiced" || st === "paid") return false;
+        return st === g[0];
+      });
+      if (!mine.length) return;
+      any = true;
+      var panel = document.createElement("div");
+      panel.className = "panel";
+      var bar = document.createElement("div");
+      bar.className = "bar";
+      var t = document.createElement("span"); t.textContent = g[1];
+      var n = document.createElement("span");
+      n.textContent = mine.length + (mine.length === 1 ? " job" : " jobs");
+      bar.appendChild(t); bar.appendChild(n);
+      panel.appendChild(bar);
+
+      var note = document.createElement("p");
+      note.className = "finalnote";
+      note.style.margin = "10px 14px 0";
+      note.textContent = g[2];
+      panel.appendChild(note);
+
+      mine.forEach(function(j){
+        var row = document.createElement("div");
+        row.className = "docrow";
+        row.style.alignItems = "flex-start";
+        var left = document.createElement("span");
+        var line1 = document.createElement("b");
+        line1.textContent = j.title || "Job";
+        var line2 = document.createElement("span");
+        line2.className = "sub";
+        line2.style.display = "block";
+        line2.style.margin = "2px 0 0";
+        line2.textContent = [j.who || "", j.addr || "", j.date ? shortDate(j.date) : ""]
+          .filter(Boolean).join("  \u00b7  ");
+        left.appendChild(line1); left.appendChild(line2);
+
+        var right = document.createElement("span");
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "act ghost";
+        b.style.padding = "4px 10px"; b.style.fontSize = "12px";
+        b.textContent = g[0] === "done" ? "Photos" : "Open this one";
+        b.addEventListener("click", function(){
+          var sel = el("cj_job");
+          if (sel) { sel.value = j.id; cjJob = j.id; paintStatus(); paintThumbs();
+                     el("cj_stStatus").textContent = ""; }
+          var pick = el("cj_job");
+          if (pick && pick.scrollIntoView) pick.scrollIntoView({behavior:"smooth", block:"center"});
+        });
+        right.appendChild(b);
+        row.appendChild(left); row.appendChild(right);
+        panel.appendChild(row);
+      });
+      host.appendChild(panel);
+    });
+
+    if (!any) {
+      var empty = document.createElement("div");
+      empty.className = "panel";
+      empty.innerHTML = '<div class="bar">Your jobs</div>' +
+        '<div class="empty">Nothing on the board. Jack will put jobs here as they come in.</div>';
+      host.appendChild(empty);
+    }
+  }
+
   /* ---------- crew: the jobs tab ---------- */
   var cjJob = "";
 
   function fillCjJob(){
+    paintJobBoard();
     var sel = el("cj_job");
     if (!sel) return;
     var cur = sel.value;
@@ -4435,6 +4622,8 @@
       var what = s.kind === "hours"
         ? (Number(s.hours)||0).toFixed(1) + " hours on " + shortDate(s.date) +
           (s.note ? " — " + s.note : "")
+        : s.kind === "doc"
+        ? "Completed " + (s.formName || "form") + (s.fileName ? " — " + s.fileName : "")
         : (s.what || "expense") + " at " + (s.vendor || "—") + " on " + shortDate(s.date);
       cells(tr, [
         shortDate(String(s.at||"").slice(0,10)), s.byName || "crew", what,
@@ -4471,7 +4660,9 @@
       var tr = document.createElement("tr");
       cells(tr, [
         shortDate(String(s.at||"").slice(0,10)), s.byName || "crew",
-        s.kind === "hours" ? (Number(s.hours)||0).toFixed(1) + " hours" : (s.what || "expense"),
+        s.kind === "hours" ? (Number(s.hours)||0).toFixed(1) + " hours"
+          : s.kind === "doc" ? "Completed " + (s.formName || "form")
+          : (s.what || "expense"),
         {n: s.kind === "expense" ? usd(s.amount) : ""},
         {html:pill(s.status === "approved" ? "ok" : "bad", s.status)}
       ]);
@@ -4498,6 +4689,7 @@
       approveHours(s, person);
       return;
     }
+    if (s.kind === "doc") { approveDoc(s); return; }
     var owedTo = null;
     S.crew.forEach(function(c){ if (c.viewerId === s.by) owedTo = c.id; });
     stowReceipt(s).then(function(r){
@@ -4514,6 +4706,21 @@
       setSubStatus(s, "approved", {receiptData: null});
     });
   }
+  // a completed form goes onto the person's record, where the owner's crew
+  // card already shows what is in and what is still missing
+  function approveDoc(s){
+    var person = null;
+    S.crew.forEach(function(c){ if (c.viewerId === s.by) person = c; });
+    if (!person) { linkPerson(s, function(c){ fileDoc(s, c); }); return; }
+    fileDoc(s, person);
+  }
+  function fileDoc(s, person){
+    var d2 = Object.assign({}, person.docs || {});
+    d2[s.formKey] = {url: s.url, id: s.path, at: today(), from: "crew"};
+    put("crew", Object.assign({}, person, {docs: d2, viewerId: person.viewerId || s.by}))
+      .then(function(){ setSubStatus(s, "approved"); });
+  }
+
   function approveHours(s, person){
     put("hours", {
       date: s.date, crewId: person.id, jobId: s.jobId || "",

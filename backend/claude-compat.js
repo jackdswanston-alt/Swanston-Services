@@ -393,6 +393,33 @@
     }
   };
 
+  // Completed tax forms the crew send up. Its own bucket, because these carry
+  // a Social Security number and the rules say each person sees only their own.
+  var FORMBOX = {
+    upload: function (file, formKey) {
+      var uid = PROFILE && PROFILE.id;
+      if (!uid) return Promise.reject(new Error("not signed in"));
+      var key = String(formKey || "form").replace(/[^A-Za-z0-9_\-]/g, "");
+      var name = String(file && file.name || "");
+      var ext = (name.match(/\.[A-Za-z0-9]{1,5}$/) || [".pdf"])[0].toLowerCase();
+      var path = uid + "/" + key + "-" + newId("") + ext;
+      return SB.storage.from("crewdocs").upload(path, file, {
+        contentType: (file && file.type) || "application/pdf", upsert: false
+      }).then(function (r) {
+        check(r);
+        return SB.storage.from("crewdocs").createSignedUrl(path, 3600);
+      }).then(function (s2) {
+        if (s2.error) throw s2.error;
+        return { id: path, url: s2.data.signedUrl };
+      });
+    },
+    resign: function (path, seconds) {
+      return SB.storage.from("crewdocs")
+        .createSignedUrl(path, seconds || 3600)
+        .then(function (s2) { if (s2.error) throw s2.error; return s2.data.signedUrl; });
+    }
+  };
+
   // ---------- job status, through the guarded function ----------
   var INVOICE_RPC = {
     nextNumber: function () {
@@ -453,6 +480,7 @@
     assets: function () { return ASSETS; },
     documents: function () { return DOCS_BUCKET; },   // extra, owner only
     photos: function () { return PHOTOBOX; },
+    formdocs: function () { return FORMBOX; },
     jobs: function () { return JOBS_RPC; },
     invoices: function () { return INVOICE_RPC; },
     user: function () { return USER; },
