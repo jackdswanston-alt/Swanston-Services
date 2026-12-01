@@ -14,7 +14,7 @@
   "use strict";
 
   var SB = null;          // supabase client, set by boot()
-  var PROFILE = null;     // { id, role, full_name, crew_id }
+  var PROFILE = null;     // { id, role, full_name, email, crew_id }
   var AI_ENDPOINT = "/api/read-job";
 
   // ---------- paths ----------
@@ -275,7 +275,10 @@
         role: PROFILE ? PROFILE.role : null,
         // which crew record this login is, so the Forms tab can show them the
         // paperwork for what they actually are
-        crewId: (PROFILE && PROFILE.crew_id) || null
+        crewId: (PROFILE && PROFILE.crew_id) || null,
+        // the address they signed in with, which is how the app links a login
+        // to a crew record when profiles.crew_id has never been set
+        email: (PROFILE && PROFILE.email) || ""
       });
     },
     profiles: function (ids) {

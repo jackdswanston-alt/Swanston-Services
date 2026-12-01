@@ -75,6 +75,7 @@
     <button type="button" role="tab" data-tab="invoices" aria-selected="false">Invoices</button>
     <button type="button" role="tab" data-tab="expenses" aria-selected="false">Expenses</button>
     <button type="button" role="tab" data-tab="crew"     aria-selected="false">Crew</button>
+    <button type="button" role="tab" data-tab="payroll"  aria-selected="false">Payroll</button>
     <button type="button" role="tab" data-tab="books"    aria-selected="false">Books</button>
     <button type="button" role="tab" data-tab="inbox"    aria-selected="false" hidden>Inbox</button>
     <button type="button" role="tab" data-tab="setup"    aria-selected="false">Setup</button>
@@ -495,9 +496,10 @@
     <span class="note">Rates, hours, pay and paperwork</span>
   </div>
   <div class="toolbar">
-    <button class="act" id="newContractor" type="button">Add contractor</button>
-    <button class="act ghost" id="newEmployee" type="button">Add employee</button>
+    <button class="act" id="newEmployee" type="button">Add employee</button>
+    <button class="act ghost" id="newContractor" type="button">Add contractor</button>
     <button class="act ghost" id="logHours" type="button">Log hours</button>
+    <input type="search" id="crewSearch" placeholder="Find someone by name, email or phone" aria-label="Find someone">
   </div>
   <div id="crewCards"></div>
 
@@ -514,6 +516,83 @@
   <p class="sub">Loaded cost is what the hour actually costs the business. For an
     <b>employee</b> that is the wage plus employer payroll tax and workers comp, at the rates in
     Setup. For a <b>contractor</b> it is just the wage, because you owe none of that on them.</p>
+</section>
+
+<!-- ============ PAYROLL ============ -->
+<section class="page" data-page="payroll" hidden>
+  <div class="phead">
+    <h2>Payroll</h2>
+    <span class="note">The Friday number, and everything behind it</span>
+  </div>
+  <div class="toolbar">
+    <button class="act ghost" id="payPrev" type="button">&larr; Earlier week</button>
+    <input type="date" id="payWeek" aria-label="Week">
+    <button class="act ghost" id="payNext" type="button">Later week &rarr;</button>
+    <button class="act ghost" id="logMiles" type="button">Log miles</button>
+    <button class="act ghost" id="logTrailer" type="button">Trailer day</button>
+  </div>
+  <p class="sub" id="payWeekLabel"></p>
+
+  <div id="payFlags"></div>
+  <div class="tiles" id="payTiles"></div>
+
+  <div class="tbl">
+    <div class="bar"><span>What to pay</span><span id="payCount"></span></div>
+    <div class="scroll"><table>
+      <thead><tr>
+        <th>Person</th><th class="num">Hours</th><th class="num">Gross wages</th>
+        <th class="num">Mileage</th><th class="num">Trailer</th>
+        <th class="num">Withheld</th><th class="num">Pay them</th><th></th>
+      </tr></thead>
+      <tbody id="payRows"></tbody>
+    </table></div>
+  </div>
+  <p class="sub">Gross wages is hours at their rate plus overtime plus the taxable part of
+    mileage. <b>Mileage</b> here is the tax-free reimbursement, and <b>Trailer</b> is rent, so
+    neither is taxed and neither counts toward overtime. <b>Pay them</b> is the amount to put
+    on the cheque.</p>
+
+  <div class="tbl">
+    <div class="bar"><span>What you owe on top</span><span id="payEmpCount"></span></div>
+    <div class="scroll"><table>
+      <thead><tr>
+        <th>Person</th><th class="num">Social Security</th><th class="num">Medicare</th>
+        <th class="num">FUTA</th><th class="num">Texas SUTA</th><th class="num">Total</th>
+      </tr></thead>
+      <tbody id="payEmpRows"></tbody>
+    </table></div>
+  </div>
+  <p class="sub">This is the employer's own payroll tax for the week. It is never deducted
+    from anybody. It is money that leaves the business on top of what you pay them.</p>
+
+  <div class="tbl">
+    <div class="bar"><span>Miles logged this week</span><span id="mileCount"></span></div>
+    <div class="scroll"><table>
+      <thead><tr>
+        <th>Date</th><th>Person</th><th>Job</th><th class="num">Miles</th>
+        <th>Trailer</th><th class="num">Tax free</th><th class="num">Taxable</th><th></th>
+      </tr></thead>
+      <tbody id="mileRows"></tbody>
+    </table></div>
+  </div>
+
+  <div class="tbl">
+    <div class="bar"><span>Trailer days this week</span><span id="trailerCount"></span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Date</th><th>Person</th><th>Job</th><th class="num">Rent</th><th></th></tr></thead>
+      <tbody id="trailerRows"></tbody>
+    </table></div>
+  </div>
+
+  <div class="tbl">
+    <div class="bar"><span>What is due, and when</span><span id="dueCount"></span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Due</th><th>What</th><th>Where it goes</th><th class="num">Amount</th></tr></thead>
+      <tbody id="dueRows"></tbody>
+    </table></div>
+  </div>
+  <p class="sub">Deadlines are worked out from the dates in this app. Amounts are what has
+    accrued here, not a filed figure. Nothing here files or pays anything for you.</p>
 </section>
 
 <!-- ============ BOOKS ============ -->
@@ -602,6 +681,48 @@
       <div class="f"><label for="s_sutab">SUTA wage base ($)</label><input id="s_sutab" type="number" min="0" step="100" value="9000"></div>
     </div>
     <p class="finalnote">Workers comp rates for tree and brush work run roughly 8–15%. Put your actual quoted rate in once the policy is bound.</p>
+  </div>
+
+  <div class="panel">
+    <div class="bar">Mileage and trailer</div>
+    <div class="fields">
+      <div class="f"><label for="s_mileIrs">IRS standard rate ($/mile)</label><input id="s_mileIrs" type="number" min="0" step="0.01" value="0.76"></div>
+      <div class="f"><label for="s_milePlain">You pay, no trailer ($/mile)</label><input id="s_milePlain" type="number" min="0" step="0.01" value="0.76"></div>
+      <div class="f"><label for="s_mileTrailer">You pay, towing ($/mile)</label><input id="s_mileTrailer" type="number" min="0" step="0.01" value="0.90"></div>
+      <div class="f"><label for="s_trailerRate">Trailer rent ($/day)</label><input id="s_trailerRate" type="number" min="0" step="5" value="75"></div>
+      <div class="f"><label for="s_otAfter">Overtime after (hours/week)</label><input id="s_otAfter" type="number" min="0" step="1" value="40"></div>
+    </div>
+    <p class="finalnote">Anything you pay <b>up to</b> the IRS rate is a reimbursement and is not taxed. Anything above it is wages and goes through payroll. Set the IRS rate to whatever the IRS currently publishes.</p>
+  </div>
+
+  <div class="panel">
+    <div class="bar">Tax year figures</div>
+    <p class="sub">These drive every withholding figure on the Payroll screen. They change
+      each January. Update them here rather than waiting for the app to be rebuilt.</p>
+    <div class="fields">
+      <div class="f"><label for="s_tyYear">Tax year</label><input id="s_tyYear" type="text" inputmode="numeric" autocomplete="off" value="2026"></div>
+      <div class="f"><label for="s_tySsRate">Social Security rate</label><input id="s_tySsRate" type="number" min="0" step="0.001" value="0.062"></div>
+      <div class="f"><label for="s_tySsBase">Social Security wage base ($)</label><input id="s_tySsBase" type="number" min="0" step="100" value="184500"></div>
+      <div class="f"><label for="s_tyMedRate">Medicare rate</label><input id="s_tyMedRate" type="number" min="0" step="0.0005" value="0.0145"></div>
+      <div class="f"><label for="s_tyMedAddl">Additional Medicare rate</label><input id="s_tyMedAddl" type="number" min="0" step="0.001" value="0.009"></div>
+      <div class="f"><label for="s_tyMedAddlAt">Additional Medicare starts ($)</label><input id="s_tyMedAddlAt" type="number" min="0" step="1000" value="200000"></div>
+      <div class="f"><label for="s_tyStdMFJ">W-4 deduction, joint ($)</label><input id="s_tyStdMFJ" type="number" min="0" step="100" value="12900"></div>
+      <div class="f"><label for="s_tyStdOther">W-4 deduction, other ($)</label><input id="s_tyStdOther" type="number" min="0" step="100" value="8600"></div>
+    </div>
+    <p class="sub" style="margin-top:12px"><b>Bracket tables, from Publication 15-T Section 1.</b>
+      One row per line, three numbers separated by spaces or commas, in the order
+      <b>at&nbsp;least</b>, <b>tentative&nbsp;amount</b>, <b>rate on the excess</b>. Write the rate as a
+      decimal, so 12% is 0.12. A status with no table here will not be withheld for, and the
+      Payroll screen will say so rather than guess.</p>
+    <div class="fields">
+      <div class="f wide"><label for="s_tbl_std_single">Standard &middot; single or married filing separately</label><textarea id="s_tbl_std_single" rows="8" spellcheck="false" placeholder="0 0 0&#10;7000 0 0.10&#10;..."></textarea></div>
+      <div class="f wide"><label for="s_tbl_std_mfj">Standard &middot; married filing jointly</label><textarea id="s_tbl_std_mfj" rows="8" spellcheck="false"></textarea></div>
+      <div class="f wide"><label for="s_tbl_std_hoh">Standard &middot; head of household</label><textarea id="s_tbl_std_hoh" rows="8" spellcheck="false"></textarea></div>
+      <div class="f wide"><label for="s_tbl_box_single">Step 2 box &middot; single or married filing separately</label><textarea id="s_tbl_box_single" rows="8" spellcheck="false"></textarea></div>
+      <div class="f wide"><label for="s_tbl_box_mfj">Step 2 box &middot; married filing jointly</label><textarea id="s_tbl_box_mfj" rows="8" spellcheck="false"></textarea></div>
+      <div class="f wide"><label for="s_tbl_box_hoh">Step 2 box &middot; head of household</label><textarea id="s_tbl_box_hoh" rows="8" spellcheck="false"></textarea></div>
+    </div>
+    <p class="finalnote" id="tyStatus"></p>
   </div>
 
   <div class="save-row">
@@ -903,7 +1024,7 @@
 
   function afterAuth(session){
     if (!session) { gate.hidden = false; wrap.hidden = true; return; }
-    sb.from("profiles").select("id,role,full_name,crew_id")
+    sb.from("profiles").select("id,role,full_name,email,crew_id")
       .eq("id", session.user.id).maybeSingle()
       .then(function(r){
         if (r.error) {

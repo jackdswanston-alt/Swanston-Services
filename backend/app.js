@@ -1358,12 +1358,38 @@
       prefix:"SS", termDays:14, taxRate:8.25, taxOn:false,
       payLink:"", payNote:"", invTerms:"Thank you. Please include the invoice number with payment.",
       fica:7.65, wc:11, futa:0.6, futaBase:7000, suta:2.7, sutaBase:9000,
+      // the contracts' figures, editable because the IRS rate moves
+      mileIrs:0.76, milePlain:0.76, mileTrailer:0.90, trailerRate:75, otAfter:40,
+      // Every number the withholding uses lives here as data, so that whoever
+      // is running this next January types the new ones in rather than waiting
+      // for somebody to edit a source file. `tables` holds the IRS bracket
+      // rows as [atLeast, tentativeAmount, rateOnTheExcess] under a key of
+      // std_ or box_ plus the filing status.
+      taxYear:{
+        year:"2026",
+        ssRate:0.062, ssBase:184500, medRate:0.0145, medAddl:0.009, medAddlAt:200000,
+        futaRate:0.006, futaBase:7000, sutaRate:0.027, sutaBase:9000,
+        stdMFJ:12900, stdOther:8600,
+        tables:{
+          // Publication 15-T, Section 1, married filing jointly. Taken from the
+          // IRS publication directly. The other statuses are deliberately
+          // absent: the pay run refuses to withhold for a status it has no
+          // table for, which is the honest behaviour.
+          std_mfj:[[0,0,0],[19300,0,0.10],[44100,2480,0.12],[120100,11600,0.22],
+                   [230700,35932,0.24],[422850,82048,0.32],[531750,116896,0.35],
+                   [788000,206583.50,0.37]],
+          box_mfj:[[0,0,0],[16100,0,0.10],[28500,1240,0.12],[66500,5800,0.22],
+                   [121800,17966,0.24],[217875,41024,0.32],[272325,58448,0.35],
+                   [400450,103291.75,0.37]]
+        }
+      },
       cats:CATS.slice()
     };
   }
 
   var BIZ = bizDefaults();
-  var S = {customers:[], jobs:[], invoices:[], expenses:[], crew:[], hours:[]};
+  var S = {customers:[], jobs:[], invoices:[], expenses:[], crew:[], hours:[],
+           mileage:[], trailerdays:[], payruns:[]};
 
   // ---------- small helpers ----------
   function el(id){ return document.getElementById(id); }
@@ -1528,6 +1554,7 @@
       try { jobs.push(Promise.resolve(u.me()).then(function(p){
         if (p && p.name) ME.name = p.name;
         if (p && p.crewId) ME.crewId = p.crewId;   // which crew record is them
+        if (p && p.email) ME.email = p.email;      // the fallback link, by address
       })); } catch (e) {}
       return Promise.all(jobs.map(function(p){ return p.catch(function(){}); }));
     }).catch(function(){ return null; });
@@ -1547,7 +1574,8 @@
           }
           subShared();
           if (ME.admin) loadPeople();
-          if (ME.admin) ["customers","jobs","invoices","expenses","crew","hours"].forEach(sub);
+          if (ME.admin) ["customers","jobs","invoices","expenses","crew","hours",
+                         "mileage","trailerdays","payruns"].forEach(sub);
           ME.resolved = true;
           applyRole();
         });
@@ -2422,6 +2450,7 @@
       jobPhotoPanel(j), j ? dependentsOf("jobs", j.id) : "");
   }
   el("newJob").addEventListener("click", function(){ editJob(null); });
+  if (el("crewSearch")) el("crewSearch").addEventListener("input", renderCrew);
   el("jobFilter").addEventListener("change", renderJobs);
   el("jobSearch").addEventListener("input", renderJobs);
 
@@ -2549,8 +2578,24 @@
   el("expCat").addEventListener("change", renderExpenses);
 
   /* ================= CREW ================= */
+  // matches a crew record to a login by the address the owner typed
+  function loginFor(c){
+    var e2 = String(c && c.email || "").trim().toLowerCase();
+    if (!e2) return null;
+    for (var i = 0; i < PEOPLE.length; i++) {
+      if (String(PEOPLE[i].email || "").trim().toLowerCase() === e2) return PEOPLE[i];
+    }
+    return null;
+  }
+  function crewMatches(c, q){
+    if (!q) return true;
+    var hay = [c.name, c.email, c.phone, c.notes, c.type].join(" ").toLowerCase();
+    return hay.indexOf(q.toLowerCase()) >= 0;
+  }
+
   function renderCrew(){
     var host = el("crewCards"); host.innerHTML = "";
+    var q = (el("crewSearch") && el("crewSearch").value || "").trim();
     if (!S.crew.length) {
       var p = document.createElement("div");
       p.className = "tbl";
@@ -2558,7 +2603,10 @@
       host.appendChild(p);
     }
     var yr = String(new Date().getFullYear());
+    var shown = 0;
     S.crew.forEach(function(c){
+      if (!crewMatches(c, q)) return;
+      shown++;
       var mine = S.hours.filter(function(h){
         return h.crewId === c.id && yearOf(h.date) === yr;
       });
@@ -2578,6 +2626,16 @@
       bar.className = "bar";
       var nm = document.createElement("span");
       nm.textContent = c.name + "  ·  " + usd0(c.rate) + "/hr  ·  " + workerType(c);
+      var link = document.createElement("span");
+      var acct = loginFor(c);
+      if (!c.email) {
+        link.innerHTML = pill("", "no email yet");
+      } else if (acct) {
+        link.innerHTML = pill("ok", "login linked");
+      } else {
+        link.innerHTML = pill("warn", "no login for " + c.email);
+      }
+      bar.appendChild(link);
       var ed = document.createElement("button");
       ed.className = "act ghost"; ed.type = "button"; ed.textContent = "Edit";
       ed.style.padding = "5px 11px"; ed.style.fontSize = "12px";
@@ -2686,14 +2744,21 @@
       ]);
       b.appendChild(tr);
     });
+    if (q && !shown) {
+      var none = document.createElement("div");
+      none.className = "tbl";
+      none.innerHTML = '<div class="empty">Nobody matches \u201c' +
+        esc(q) + '\u201d. Clear the search to see everyone.</div>';
+      host.appendChild(none);
+    }
   }
 
   function editCrew(c, presetType){
     var spec = [
       {k:"name", label:"Name", wide:true},
       {k:"type", label:"Hired as", type:"select", opts:[
-        {v:"contractor",t:"Independent contractor (1099)"},
-        {v:"employee",t:"Employee (W-2)"}],
+        {v:"employee",t:"Employee (W-2)"},
+        {v:"contractor",t:"Independent contractor (1099)"}],
        hint:"Employer payroll tax and workers comp are added to an employee's " +
             "hours and to every job they work. A contractor carries none of it."},
       {k:"rate", label:"Hourly rate ($)", type:"number", step:"0.5"},
@@ -2702,17 +2767,42 @@
       {k:"bonusPct", label:"Clean-job bonus (%)", type:"number", step:"0.5",
        hint:"Percent of job price"},
       {k:"phone", label:"Phone"},
+      {k:"email", label:"Work email", wide:true,
+       hint:"The address they sign in with. This is what links their login to this record."},
       {k:"start", label:"Start date", type:"date"},
+      // Straight off their Form W-4. Withholding cannot be worked out without
+      // it, and the pay run says so on the row rather than guessing.
+      {k:"w4status", label:"W-4 filing status", type:"select", opts:[
+        {v:"single",t:"Single or married filing separately"},
+        {v:"mfj",t:"Married filing jointly"},
+        {v:"hoh",t:"Head of household"}],
+       hint:"Form W-4, Step 1(c)"},
+      {k:"w4step2", label:"W-4 Step 2 box ticked", type:"check",
+       hint:"Multiple jobs, or a working spouse"},
+      {k:"w4dependents", label:"W-4 Step 3 dependents ($)", type:"number", step:"500"},
+      {k:"w4other", label:"W-4 Step 4(a) other income ($)", type:"number", step:"100"},
+      {k:"w4deductions", label:"W-4 Step 4(b) deductions ($)", type:"number", step:"100"},
+      {k:"w4extra", label:"W-4 Step 4(c) extra per cheque ($)", type:"number", step:"5"},
       {k:"status", label:"Status", type:"select", opts:[
         {v:"active",t:"Active"},{v:"inactive",t:"Inactive"}]},
       {k:"notes", label:"Notes", type:"textarea", wide:true}
     ];
+    if (c && c.w4) {
+      c = Object.assign({}, c, {
+        w4status: c.w4.status, w4step2: c.w4.step2, w4dependents: c.w4.dependents,
+        w4other: c.w4.otherIncome, w4deductions: c.w4.deductions, w4extra: c.w4.extra});
+    }
     openForm(c ? (c.name || "Crew")
                : ("Add " + paperworkFor(presetType).label.toLowerCase().split(" (")[0]), spec,
-      c || {status:"active", type:(presetType || "contractor"), rate:26,
+      c || {status:"active", type:(presetType || "employee"), rate:26,
             equipRate:100, bonusPct:5, start:today()},
       function(v){
         if (c) { v.id = c.id; v.docs = c.docs || {}; }
+        v.w4 = {status: v.w4status || "single", step2: !!v.w4step2,
+                dependents: Number(v.w4dependents) || 0,
+                otherIncome: Number(v.w4other) || 0,
+                deductions: Number(v.w4deductions) || 0,
+                extra: Number(v.w4extra) || 0};
         return put("crew", v).then(function(id){
           // Mirror the type into the shared `forms` collection, which is the one
           // place a crew login may read. Without it their Forms tab has no way
@@ -2966,10 +3056,14 @@
     ["s_prefix","prefix","t"],["s_terms","termDays","n"],
     ["s_tax","taxRate","n"],["s_taxon","taxOn","c"],
     ["s_paylink","payLink","t"],["s_paynote","payNote","t"],["s_invterms","invTerms","t"],
+    ["s_mileIrs","mileIrs","n"],["s_milePlain","milePlain","n"],
+    ["s_mileTrailer","mileTrailer","n"],["s_trailerRate","trailerRate","n"],
+    ["s_otAfter","otAfter","n"],
     ["s_fica","fica","n"],["s_wc","wc","n"],["s_futa","futa","n"],
     ["s_futab","futaBase","n"],["s_suta","suta","n"],["s_sutab","sutaBase","n"]
   ];
   function bizToForm(){
+    if (typeof taxYearToForm === "function") taxYearToForm();
     BIZ_FIELDS.forEach(function(f){
       var e2 = el(f[0]);
       if (!e2) return;
@@ -2979,6 +3073,7 @@
     renderCats(); renderForms(); renderPeople();
   }
   function formToBiz(){
+    if (typeof formToTaxYear === "function") formToTaxYear();
     BIZ_FIELDS.forEach(function(f){
       var e2 = el(f[0]);
       if (!e2) return;
@@ -3011,7 +3106,7 @@
   }
   function renderForms(){
     var host = el("formRows"); host.innerHTML = "";
-    var list = FORMS.length ? FORMS : formDefaults();
+    var list = FORMS.length ? FORMS : formDefaults("employee");
     list.forEach(function(f, i){
       var row = document.createElement("div");
       row.className = "lrow";
@@ -3035,7 +3130,7 @@
     FORMS = list;
   }
   el("addForm").addEventListener("click", function(){
-    FORMS = (FORMS.length ? FORMS : formDefaults()).concat(
+    FORMS = (FORMS.length ? FORMS : formDefaults("employee")).concat(
       [{k:"f" + Date.now().toString(36), name:"New form", who:"", url:"", note:""}]);
     renderForms();
   });
@@ -3185,6 +3280,7 @@
         fillYearSelects();
         renderToday(); renderJobs(); renderInvoices();
         renderExpenses(); renderCrew(); renderBooks(); renderInbox(); renderOwed();
+        renderPay();
       } catch (e) {}
     }, 0);
   }
@@ -3750,7 +3846,7 @@
   /* ==================================================================
      ROLES — one artifact, two faces
      ================================================================== */
-  var ME = {id:null, admin:false, name:"", crewId:null, resolved:false};
+  var ME = {id:null, admin:false, name:"", email:"", crewId:null, resolved:false};
   var PREVIEW = false;   // owner looking at the crew view on purpose
 
   function isAdminView(){ return ME.admin && !PREVIEW; }
@@ -3892,6 +3988,10 @@
     if (!DB) return Promise.resolve();
     return DB.collection("forms").doc("person-" + id).set({
       kind: "person", crewId: id, name: c.name || "",
+      // The email is what links a login to this record. profiles.crew_id is
+      // the proper home for that link, but nothing sets it, so matching on the
+      // address the owner typed is what actually works today.
+      email: String(c.email || "").trim().toLowerCase(),
       type: c.type === "employee" ? "employee" : "contractor",
       at: today()
     }).catch(function(){});
@@ -3900,12 +4000,25 @@
     if (!DB) return Promise.resolve();
     return DB.collection("forms").doc("person-" + id).delete().catch(function(){});
   }
+  // Which crew record is the person signed in right now. The crew_id on the
+  // profile is the authority when it is set. When it is not, the email the
+  // owner typed against the crew record is the fallback, which is what makes
+  // "add their email and it syncs" true without a schema change.
+  function myPersonRecord(){
+    var myEmail = String(ME.email || "").trim().toLowerCase();
+    var byLink = null, byEmail = null;
+    FORMS.forEach(function(f){
+      if (f.kind !== "person") return;
+      if (ME.crewId && f.crewId === ME.crewId) byLink = f;
+      if (myEmail && String(f.email || "").trim().toLowerCase() === myEmail) byEmail = f;
+    });
+    return byLink || byEmail || null;
+  }
   function myWorkerType(){
-    for (var i = 0; i < FORMS.length; i++) {
-      var f = FORMS[i];
-      if (f.kind === "person" && ME.crewId && f.crewId === ME.crewId) return f.type;
-    }
-    return "contractor";
+    var rec = myPersonRecord();
+    // An employee who has not been linked yet would otherwise be shown the
+    // contractor pack, which is the wrong paperwork and the wrong tax story.
+    return rec ? rec.type : "contractor";
   }
 
   function paperworkFor(type){
@@ -4117,9 +4230,15 @@
     head.className = "flag";
     head.innerHTML = "";
     var ht = document.createElement("b");
-    ht.textContent = "You are set up as: " + pack.label + ". ";
+    var linked = myPersonRecord();
+    ht.textContent = linked
+      ? "You are set up as: " + pack.label + ". "
+      : "Your login is not linked to a crew record yet. ";
     var hs = document.createElement("span");
-    hs.textContent = myType === "employee"
+    hs.textContent = !linked
+      ? "Ask Jack to add your email address to your crew record, and this page will " +
+        "show the right paperwork for you."
+      : myType === "employee"
       ? "Jack withholds tax from your pay and sends you a W-2 in January."
       : "Nothing is withheld from your pay. You handle your own taxes, and Jack " +
         "sends you a 1099-NEC in January if he paid you $600 or more for the year.";
